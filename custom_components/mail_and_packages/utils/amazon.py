@@ -8,7 +8,9 @@ import logging
 import re
 from email.header import decode_header
 from functools import partial
+from html import unescape
 from typing import Any
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import dateparser
 from aioimaplib import IMAP4_SSL
@@ -209,36 +211,77 @@ AMAZON_SHIPPED_SUBJECT_REGEX = re.compile(
     r"[\u2018\u2019\u201c\u201d'\"](.+?)[\u2018\u2019\u201c\u201d'\"]"
 )
 
+# Since summer 2026 Amazon US emails name only the product category:
+# "Shipped 2 items: Arts & Crafts".
+AMAZON_ITEMIZED_SUBJECT_REGEX = re.compile(r"\b\d+ items?:\s*(.+)$", re.IGNORECASE)
+AMAZON_HREF_REGEX = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+AMAZON_TRACKING_HOST_REGEX = re.compile(r"(?:www\.)?amazon\.[a-z.]{2,6}")
+AMAZON_TRACKING_PATH = "/progress-tracker/package"
+AMAZON_TRACKING_PARAMS = ("orderId", "shipmentId", "packageIndex", "itemId")
+
+
+def extract_amazon_tracking_url(html: str) -> str | None:
+    """Return the "Track package" URL of a shipping email, without email tokens.
+
+    The link is either the page itself or a "/gp/r.html" redirect carrying it
+    in the "U" parameter. Only the parameters that identify the shipment are
+    kept, and links without an order number are ignored.
+    """
+    for href in AMAZON_HREF_REGEX.findall(html):
+        url = unescape(href)
+        try:
+            parts = urlsplit(url)
+            if target := parse_qs(parts.query).get("U"):
+                parts = urlsplit(target[0])
+        except ValueError:
+            continue
+        if not AMAZON_TRACKING_HOST_REGEX.fullmatch(
+            parts.netloc
+        ) or not parts.path.startswith(AMAZON_TRACKING_PATH):
+            continue
+        query = parse_qs(parts.query)
+        params = {key: query[key][0] for key in AMAZON_TRACKING_PARAMS if key in query}
+        if "orderId" in params:
+            return f"https://{parts.netloc}{AMAZON_TRACKING_PATH}?{urlencode(params)}"
+    return None
+
 
 def extract_amazon_order_details(
     subject: str,
     body: str | None,
     msg: email.message.Message | None = None,
 ) -> dict[str, str] | None:
-    """Extract item name(s) and a product image URL from a shipping email.
+    """Extract item name(s), a product image and a tracking URL from an email.
 
     Item names come from the plain-text item lines ("* <name>"); the
-    truncated quoted name in the subject is the fallback. The image is the
-    first Amazon product thumbnail in the text/html part.
+    truncated quoted name in the subject is the fallback, then the product
+    category in an itemized subject ("Shipped 1 item: <category>"). The image
+    is the first Amazon product thumbnail in the text/html part.
     """
     name = None
     if body and (items := AMAZON_ITEM_LINE_REGEX.findall(body)):
         name = "; ".join(item.strip() for item in items)
     elif subject and (found := AMAZON_SHIPPED_SUBJECT_REGEX.search(subject)):
         name = found.group(1).strip()
+    elif subject and (found := AMAZON_ITEMIZED_SUBJECT_REGEX.search(subject)):
+        name = found.group(1).strip()
 
     image = None
+    tracking_url = None
     if msg is not None and (html := get_html_body(msg)):
         if found := AMAZON_PRODUCT_IMG_REGEX.search(html):
             image = found.group(0)
+        tracking_url = extract_amazon_tracking_url(html)
 
-    if not name and not image:
+    if not name and not image and not tracking_url:
         return None
     details = {}
     if name:
         details["name"] = name
     if image:
         details["image"] = image
+    if tracking_url:
+        details["tracking_url"] = tracking_url
     return details
 
 

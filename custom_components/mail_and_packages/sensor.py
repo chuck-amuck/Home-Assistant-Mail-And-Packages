@@ -69,6 +69,7 @@ from .const import (
     CONF_PATH,
     DOMAIN,
     IMAGE_SENSORS,
+    PACKAGE_ORDER_DETAILS,
     SENSOR_TYPES,
     SIGNAL_MAILBOX_UPDATED,
     SUMMARY_DEVICE_NAME,
@@ -224,6 +225,11 @@ class PackagesSensor(CoordinatorEntity, RestoreSensor):
         ):
             if tracking := data.get(self._tracking_key):
                 attr[ATTR_TRACKING_NUM] = tracking
+                orders = data.get(PACKAGE_ORDER_DETAILS) or {}
+                if self.type.endswith("_packages") and (
+                    details := {n: orders[n] for n in tracking if n in orders}
+                ):
+                    attr[ATTR_ORDER_DETAILS] = details
 
         if self.type == "usps_pickup":
             attr.update(data.get("usps_pickup_details") or {})

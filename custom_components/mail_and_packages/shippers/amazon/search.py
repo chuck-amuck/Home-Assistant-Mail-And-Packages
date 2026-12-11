@@ -357,7 +357,9 @@ class AmazonSearchMixin(AmazonImageMixin):
         if order_id:
             ctx["all_shipped_orders"].add(order_id)
             if details := extract_amazon_order_details(subject, body, msg):
-                ctx["order_details"].setdefault(order_id, details)
+                # An earlier email may have recorded only the delivery date.
+                known = ctx["order_details"].get(order_id, {})
+                ctx["order_details"][order_id] = {**details, **known}
 
         delivering_subjects = AMAZON_DELIVERING_SUBJECT
         is_delivering = any(s.lower() in subject.lower() for s in delivering_subjects)

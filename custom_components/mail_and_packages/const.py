@@ -240,6 +240,7 @@ AMAZON_EMAIL = [
 AMAZON_PACKAGES = "amazon_packages"
 AMAZON_ORDER = "amazon_order"
 AMAZON_ORDER_DETAILS = "amazon_order_details"
+PACKAGE_ORDER_DETAILS = "package_order_details"
 AMAZON_DELIVERED = "amazon_delivered"
 AMAZON_DELIVERING = "amazon_delivering"
 AMAZON_IMG_LIST = [
@@ -1309,7 +1310,15 @@ SENSOR_DATA = {
     "aliexpress_packages": {},
     "aliexpress_tracking": {
         "pattern": [
-            "(?:[A-Z]{2}[0-9][0-9A-Z]{13,15}|[A-Z]{2}[0-9]{9}[A-Z]{2}|[0-9]{13}|[0-9]{20})"
+            # Package IDs, or the 16-digit order number of an "order shipped"
+            # email; never part of a longer number.
+            (
+                "(?<![0-9A-Za-z])"
+                "(?:[A-Z]{2}[0-9][0-9A-Z]{13,15}|[A-Z]{2}[0-9]{9}[A-Z]{2}"
+                "|[A-Z]{3,6}[0-9]{9,16}"
+                "|[0-9]{13}|[0-9]{16}|[0-9]{20})"
+                "(?![0-9A-Za-z])"
+            )
         ],
     },
     # Temu

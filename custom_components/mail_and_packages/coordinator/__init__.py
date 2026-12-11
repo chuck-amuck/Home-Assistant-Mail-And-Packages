@@ -66,6 +66,7 @@ from .helpers import (
     update_shippers,
 )
 from .models import MailAndPackagesConfigEntry, MailAndPackagesData
+from .package_orders import update_package_orders
 from .tracking import (
     MailDeliveredLatchState,
     apply_amazon_attempted_state,
@@ -141,6 +142,7 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
         self._delivered_tracking: dict[str, dict[str, str]] = {}
         self._open_exception_tracking: dict[str, dict[str, str]] = {}
         self._amazon_open_attempted: dict[str, str] = {}
+        self._package_orders: dict[str, tuple[list[bytes], dict[str, str]]] = {}
         self._mail_delivered_latch_state = MailDeliveredLatchState()
         entry_id = (
             self.config_entry.entry_id
@@ -277,6 +279,7 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
             self._dedupe_marketplace_duplicates(data, tracking_details)
             self._apply_tracking_state(data, tracking_details, today_iso)
             self._latch_mail_delivered(data, today_iso)
+            await update_package_orders(account, cache, data, self._package_orders)
 
             # Aggregate global transit and delivered sensors
             self._aggregate_package_counts(data)
