@@ -92,6 +92,8 @@ CARRIER_NUMBER = re.compile(
     r"\b(UPS|FedEx|USPS|DHL)\s+tracking\s+(?:number|no\.?|#)\s*:?\s*#?\s*([A-Z0-9]{8,34})\b",
     re.IGNORECASE,
 )
+# UPS services that USPS delivers at the end ("UPS Ground Saver® 1Z...").
+USPS_DELIVERS = re.compile(r"\bUPS\s+(Ground\s+Saver|SurePost|Mail\s+Innovations)\b", re.IGNORECASE)
 CARRIER_NAMES = {"ups": "UPS", "fedex": "FedEx", "usps": "USPS", "dhl": "DHL"}
 ITEMS = re.compile(r"\bItems in this shipment\b(.{0,600})", re.IGNORECASE)
 ITEM = re.compile(r"\s*(\S.{0,79}?)\s+×\s*\d+\b")
@@ -224,9 +226,13 @@ def parse_package_email(msg: email.message.Message) -> dict[str, str]:
 
     if domain := carrier_domain(address):
         pattern = CARRIER_SENDERS[domain]
-        if pattern is None or not (found := pattern.search(text)):
-            return {}
-        return {"sender": _title(found.group(1).strip(" .,:"))}
+        details = {}
+        if pattern and (found := pattern.search(text)):
+            details["sender"] = _title(found.group(1).strip(" .,:"))
+        if domain == "ups.com" and (service := USPS_DELIVERS.search(text)):
+            details["service"] = "UPS " + " ".join(service.group(1).split()).title()
+            details["delivered_by"] = "USPS"
+        return details
 
     if details := _aliexpress_details(links):
         return details
