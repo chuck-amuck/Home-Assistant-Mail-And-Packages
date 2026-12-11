@@ -3,6 +3,7 @@
 A carrier's first email often comes on the day of delivery. The store's "your
 order has shipped" comes days earlier, so it fills the gap: an order is listed
 until a carrier takes over the package, reports it delivered, or it gets old.
+The carriers' and eBay's early emails (notices.py) join the same list.
 """
 
 from __future__ import annotations
@@ -31,6 +32,14 @@ from custom_components.mail_and_packages.utils.amazon import (
 from custom_components.mail_and_packages.utils.cache import EmailCache
 from custom_components.mail_and_packages.utils.imap import _execute_single_search
 
+from .notices import (
+    CARRIER_SEARCH,
+    EBAY_SEARCH,
+    ebay_orders,
+    open_notices,
+    parse_carrier_notice,
+    parse_ebay_email,
+)
 from .package_orders import (
     LOOKUP_ERRORS,
     PackageEmails,
@@ -50,6 +59,7 @@ _LOGGER = logging.getLogger(__name__)
 
 SEARCH_DAYS = 30
 NO_NUMBER_DAYS = 14
+NOTICE_DAYS = 14
 MAX_EMAILS = 40
 MAX_ORDERS = 20
 
@@ -60,7 +70,9 @@ STORE_SEARCH = (
 DELIVERED_SEARCH = 'SUBJECT "delivered" SINCE {}'
 
 # These have shippers of their own that know more.
-SKIPPED_SENDERS = re.compile(r"(?:^|\.)(?:amazon\.[a-z.]+|aliexpress\.com|temu\.com)$")
+SKIPPED_SENDERS = re.compile(
+    r"(?:^|\.)(?:amazon\.[a-z.]+|aliexpress\.com|ebay\.com|temu\.com)$"
+)
 
 SHIPPED_SUBJECT = re.compile(
     r"(?=.*\border\b).*\b(?:shipped|on (?:the|its) way)\b", re.IGNORECASE
@@ -95,6 +107,8 @@ class StoreOrdersState:
     packages: dict[str, PackageEmails] = field(default_factory=dict)
     shipped: dict[bytes, dict[str, str] | None] = field(default_factory=dict)
     delivered: dict[bytes, dict[str, str] | None] = field(default_factory=dict)
+    notices: dict[bytes, dict[str, str] | None] = field(default_factory=dict)
+    ebay: dict[bytes, dict[str, str] | None] = field(default_factory=dict)
 
 
 def _tracking_number(text: str, links: list[tuple[str, str]]) -> str | None:
@@ -180,14 +194,21 @@ async def _read_new(
     seen: dict[bytes, dict[str, str] | None],
     parse: Any,
 ) -> list[dict[str, str]]:
-    """Search for emails and parse the ones not seen yet; oldest first."""
-    uids = (await _execute_single_search(account, query))[-MAX_EMAILS:]
-    for uid in set(seen) - set(uids):
-        del seen[uid]
-    for uid in uids:
-        if uid not in seen:
-            for msg in await email_messages(uid, cache):
-                seen[uid] = parse(msg)
+    """Search for emails and parse the ones not seen yet; oldest first.
+
+    When that fails, what was known stays.
+    """
+    try:
+        uids = (await _execute_single_search(account, query))[-MAX_EMAILS:]
+        for uid in set(seen) - set(uids):
+            del seen[uid]
+        for uid in uids:
+            if uid not in seen:
+                for msg in await email_messages(uid, cache):
+                    seen[uid] = parse(msg)
+    except LOOKUP_ERRORS as err:
+        _LOGGER.debug("Could not look up emails for the package list: %s", err)
+        uids = list(seen)
     return [dict(found) for uid in uids if (found := seen.get(uid))]
 
 
@@ -276,6 +297,83 @@ def match_by_name(
             }
 
 
+def add_notices(
+    orders: list[dict[str, str]],
+    notices: dict[str, dict[str, str]],
+    packages: dict[str, PackageEmails],
+    known: set[str],
+) -> None:
+    """Add the packages that carriers announced to the stores' orders.
+
+    An order with the same number gets the carrier and the date. One without a
+    number is settled by the sender's name.
+    """
+    numbered = {order["number"]: order for order in orders if "number" in order}
+    for number, notice in notices.items():
+        emails = packages.get(number)
+        if number in known or (emails and emails.delivered):
+            continue
+        if number in numbered:
+            for key in ("carrier", "due"):
+                if key in notice:
+                    numbered[number][key] = notice[key]
+            continue
+        package = {"sender": notice["carrier"], **notice}
+        if emails:
+            package = {**package, **emails.details}
+        if "order" not in package and "order_url" not in package:
+            for order in orders:
+                if (
+                    "number" not in order
+                    and order["shipped"] <= notice["shipped"]
+                    and same_sender(order["sender"], package["sender"])
+                ):
+                    orders.remove(order)
+                    package = {**order, **notice, "sender": order["sender"]}
+                    break
+        package["tracking_url"] = notice["tracking_url"]
+        orders.append(package)
+    orders.sort(key=lambda order: order["shipped"])
+
+
+def add_ebay(
+    orders: list[dict[str, Any]],
+    ebay: list[dict[str, Any]],
+    packages: dict[str, PackageEmails],
+    known: set[str],
+    data: dict[str, Any],
+) -> None:
+    """Add the eBay orders that no carrier's package stands for.
+
+    eBay doesn't give a tracking number, only the carrier's name on the day of
+    delivery. If that carrier has just one package of an unknown order, it's it.
+    """
+    details = data.setdefault(PACKAGE_ORDER_DETAILS, {})
+    out = 0
+    for order in ebay:
+        number = order.get("number")
+        carrier = order.pop("carrier", None)
+        if number in known or (number in packages and packages[number].delivered):
+            continue
+        if order.get("out") and carrier and data.get(f"{carrier}_delivering"):
+            unknown = [
+                tracked
+                for tracked in data.get(f"{carrier}_tracking") or []
+                if "order" not in details.get(tracked, {})
+            ]
+            if len(unknown) == 1:
+                details[unknown[0]] = {
+                    key: order[key] for key in ("sender", "order", "item") if key in order
+                }
+                continue
+        out += bool(order.get("out"))
+        orders.append(order)
+    # The integration counts eBay's "out for delivery" emails of several days.
+    for key in ("ebay_delivering", "ebay_packages"):
+        if key in data:
+            data[key] = out
+
+
 async def update_orders(
     account: IMAP4_SSL,
     cache: EmailCache,
@@ -287,43 +385,44 @@ async def update_orders(
     This is an extra: when it fails, the scan goes on with what it knew.
     """
     today = dt_util.now().date()
-    try:
-        shipped = await _read_new(
-            account,
-            cache,
-            STORE_SEARCH.format(since_date(SEARCH_DAYS)),
-            state.shipped,
-            parse_store_email,
-        )
-    except LOOKUP_ERRORS as err:
-        _LOGGER.debug("Could not look up shipped orders: %s", err)
-        shipped = [dict(found) for found in state.shipped.values() if found]
 
-    numbers = [order["number"] for order in reversed(shipped) if "number" in order]
+    async def find(query: str, days: int, seen: dict, parse: Any) -> list:
+        return await _read_new(
+            account, cache, query.format(since_date(days)), seen, parse
+        )
+
+    shipped = await find(STORE_SEARCH, SEARCH_DAYS, state.shipped, parse_store_email)
+    notices = open_notices(
+        await find(CARRIER_SEARCH, NOTICE_DAYS, state.notices, parse_carrier_notice),
+        today,
+    )
+    ebay = ebay_orders(
+        await find(EBAY_SEARCH, SEARCH_DAYS, state.ebay, parse_ebay_email), today
+    )
+
+    numbers = [*notices] + [
+        order["number"] for order in (*ebay, *reversed(shipped)) if "number" in order
+    ]
     await update_package_orders(account, cache, data, state.packages, numbers)
 
     known = _identifiers(data, "tracking") | _identifiers(data, "delivered_tracking")
     orders = open_orders(shipped, state.packages, known, today)
+    add_notices(orders, notices, state.packages, known)
 
-    delivered: list[dict[str, str]] = []
     if any("number" not in order for order in orders):
-        try:
-            delivered = await _read_new(
-                account,
-                cache,
-                DELIVERED_SEARCH.format(since_date(NO_NUMBER_DAYS)),
-                state.delivered,
-                parse_delivered_email,
-            )
-        except LOOKUP_ERRORS as err:
-            _LOGGER.debug("Could not look up deliveries: %s", err)
-            delivered = [found for found in state.delivered.values() if found]
+        delivered = await find(
+            DELIVERED_SEARCH, NO_NUMBER_DAYS, state.delivered, parse_delivered_email
+        )
         match_by_name(orders, delivered, data)
+    add_ebay(orders, ebay, state.packages, known, data)
 
     data[STORE_ORDERS] = orders[-MAX_ORDERS:]
     _LOGGER.debug(
-        "Store orders: %d emails found, %d say shipped, %d listed",
+        "Store orders: %d emails found, %d say shipped, %d announced, %d from eBay, "
+        "%d listed",
         len(state.shipped),
         len(shipped),
+        len(notices),
+        len(ebay),
         len(data[STORE_ORDERS]),
     )
