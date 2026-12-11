@@ -86,6 +86,16 @@ ORDER_LINKS = (
 ALIEXPRESS_HOST = "www.aliexpress.com"
 ALIEXPRESS_TRACKING_PATH = "/p/tracking/index.html"
 
+# A store's email gives the carrier's number ("UPS tracking number: 1Z...") and lists
+# what the shipment holds ("Items in this shipment Board Game × 2").
+CARRIER_NUMBER = re.compile(
+    r"\b(UPS|FedEx|USPS|DHL)\s+tracking\s+(?:number|no\.?|#)\s*:?\s*#?\s*([A-Z0-9]{8,34})\b",
+    re.IGNORECASE,
+)
+CARRIER_NAMES = {"ups": "UPS", "fedex": "FedEx", "usps": "USPS", "dhl": "DHL"}
+ITEMS = re.compile(r"\bItems in this shipment\b(.{0,600})", re.IGNORECASE)
+ITEM = re.compile(r"\s*(\S.{0,79}?)\s+×\s*\d+\b")
+
 DELIVERED_SUBJECT = re.compile(
     r"(?<!not )(?<!not been )(?<!be )\bdelivered\b", re.IGNORECASE
 )
@@ -216,8 +226,7 @@ def parse_package_email(msg: email.message.Message) -> dict[str, str]:
         pattern = CARRIER_SENDERS[domain]
         if pattern is None or not (found := pattern.search(text)):
             return {}
-        sender = found.group(1).strip(" .,:")
-        return {"sender": sender.title() if sender.isupper() else sender}
+        return {"sender": _title(found.group(1).strip(" .,:"))}
 
     if details := _aliexpress_details(links):
         return details
@@ -225,9 +234,39 @@ def parse_package_email(msg: email.message.Message) -> dict[str, str]:
         details["order"] = found.group(1) or found.group(2)
     if url := link_url(links, ORDER_LINKS):
         details["order_url"] = url
+    if found := CARRIER_NUMBER.search(text):
+        details["carrier"] = CARRIER_NAMES[found.group(1).lower()]
+        details["number"] = found.group(2).upper()
+    if item := _items(text):
+        details["item"] = item
     if details and (store := sender_name(msg)):
         details["sender"] = store
     return details
+
+
+def _title(name: str) -> str:
+    """Return a name a carrier wrote in capitals as "BKS Warehouse" or "Amazon.com"."""
+    if not name.isupper():
+        return name
+    words = [
+        word if len(word) <= 3 and not re.search(r"[AEIOUY]", word) else word.title()
+        for word in name.split()
+    ]
+    return re.sub(r"\.Com\b", ".com", " ".join(words))
+
+
+def _items(text: str) -> str | None:
+    """Return what a store's email says the shipment holds: the first item, and how many more."""
+    if not (block := ITEMS.search(text)):
+        return None
+    items = []
+    position = 0
+    while len(items) < 10 and (found := ITEM.match(block.group(1), position)):
+        items.append(found.group(1))
+        position = found.end()
+    if not items:
+        return None
+    return items[0] + (f" and {len(items) - 1} more" if len(items) > 1 else "")
 
 
 def sender_name(msg: email.message.Message) -> str:
@@ -309,16 +348,17 @@ async def update_package_orders(
     known: dict[str, PackageEmails],
     more_numbers: Iterable[str] = (),
 ) -> None:
-    """Look up the emails of every tracked package, and of ``more_numbers``.
+    """Look up the emails of every tracked or delivered package, and of ``more_numbers``.
 
     ``known`` keeps the answers between scans, so an email is only read when it
     is new. When a lookup fails, the previous answers stay.
     """
     tracked = [
         number
+        for key in ("tracking", "delivered_tracking")
         for shipper in SHIPPERS
         if shipper != "amazon"
-        for number in data.get(f"{shipper}_tracking") or []
+        for number in data.get(f"{shipper}_{key}") or []
     ]
     wanted = [
         number

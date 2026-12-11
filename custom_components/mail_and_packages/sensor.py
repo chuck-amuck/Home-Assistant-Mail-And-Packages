@@ -230,7 +230,7 @@ class PackagesSensor(CoordinatorEntity, RestoreSensor):
             if tracking := data.get(self._tracking_key):
                 attr[ATTR_TRACKING_NUM] = tracking
                 orders = data.get(PACKAGE_ORDER_DETAILS) or {}
-                if self.type.endswith("_packages") and (
+                if self.type.endswith(("_packages", "_delivered")) and (
                     details := {n: orders[n] for n in tracking if n in orders}
                 ):
                     attr[ATTR_ORDER_DETAILS] = details
