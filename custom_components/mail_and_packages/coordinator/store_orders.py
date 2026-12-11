@@ -362,7 +362,9 @@ def add_ebay(
             ]
             if len(unknown) == 1:
                 details[unknown[0]] = {
-                    key: order[key] for key in ("sender", "order", "item") if key in order
+                    key: order[key]
+                    for key in ("sender", "order", "item")
+                    if key in order
                 }
                 continue
         out += bool(order.get("out"))

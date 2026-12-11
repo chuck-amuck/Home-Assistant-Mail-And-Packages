@@ -112,10 +112,16 @@ STORE_DETAILS = {
                 "Your UPS Package was delivered",
                 "<p>From ACME GIFTS INC Delivered</p><p>UPS Ground Saver&reg;</p><p>1Z0000000000000001</p>",
             ),
-            {"sender": "Acme Gifts Inc", "service": "UPS Ground Saver", "delivered_by": "USPS"},
+            {
+                "sender": "Acme Gifts Inc",
+                "service": "UPS Ground Saver",
+                "delivered_by": "USPS",
+            },
         ),
         (
-            _email("UPS <mcinfo@ups.com>", "x", "<p>UPS  surepost 1Z0000000000000001</p>"),
+            _email(
+                "UPS <mcinfo@ups.com>", "x", "<p>UPS  surepost 1Z0000000000000001</p>"
+            ),
             {"service": "UPS Surepost", "delivered_by": "USPS"},
         ),
         (
@@ -157,7 +163,11 @@ STORE_DETAILS = {
             },
         ),
         (
-            _email("Shop <a@shop.example>", "Order 5501 shipped", "Items in this shipment: see your account"),
+            _email(
+                "Shop <a@shop.example>",
+                "Order 5501 shipped",
+                "Items in this shipment: see your account",
+            ),
             {"order": "5501", "sender": "Shop"},
         ),
         (STORE_REMINDER, {}),
@@ -212,7 +222,11 @@ STORE_DETAILS = {
         ),
         # The order number in the body, and a tracking number whose format names USPS
         (
-            _email("support@books.example", "Your Order Has Shipped", '<h1>Your Order Has Shipped</h1><p>Hi Test Person,</p><p>Order Number: ECOM-10000001-1</p><p>Order Date: 12/02/2026</p><table><tr><td>Product</td><td>QTY</td></tr><tr><td>Paperback</td><td>2</td></tr></table><p>Tracking Number:<br>9200000000000000000001</p>'),
+            _email(
+                "support@books.example",
+                "Your Order Has Shipped",
+                "<h1>Your Order Has Shipped</h1><p>Hi Test Person,</p><p>Order Number: ECOM-10000001-1</p><p>Order Date: 12/02/2026</p><table><tr><td>Product</td><td>QTY</td></tr><tr><td>Paperback</td><td>2</td></tr></table><p>Tracking Number:<br>9200000000000000000001</p>",
+            ),
             {
                 "sender": "books.example",
                 "order": "ECOM-10000001-1",
@@ -231,12 +245,18 @@ STORE_DETAILS = {
         ),
         # "order" alone, or a word without a digit, isn't an order number
         (
-            _email("Shop <a@shop.example>", "x", "<p>Your order is on its way. Order ID: pending</p>"),
+            _email(
+                "Shop <a@shop.example>",
+                "x",
+                "<p>Your order is on its way. Order ID: pending</p>",
+            ),
             {},
         ),
         # A 12-digit number is FedEx's only when the email names FedEx
         (
-            _email("Shop <a@shop.example>", "Order 5501", "<p>Tracking #: 123456789012</p>"),
+            _email(
+                "Shop <a@shop.example>", "Order 5501", "<p>Tracking #: 123456789012</p>"
+            ),
             {"sender": "Shop", "order": "5501"},
         ),
         # Forwarded by hand: the first sender is the store
@@ -324,10 +344,16 @@ async def test_update_package_orders():
 async def test_update_delivered_package_orders():
     """Delivered packages are looked up too, Shopify's by its order number."""
     cache = _cache({b"1": _ok(STORE_EMAIL)})
-    data = {"ups_delivered_tracking": [UPS_NUMBER], "shopify_delivered_tracking": ["12345"]}
+    data = {
+        "ups_delivered_tracking": [UPS_NUMBER],
+        "shopify_delivered_tracking": ["12345"],
+    }
     with patch(SEARCH, AsyncMock(return_value=[b"1"])) as search:
         await update_package_orders(MagicMock(), cache, data, {})
-    assert data[PACKAGE_ORDER_DETAILS] == {UPS_NUMBER: STORE_DETAILS, "12345": STORE_DETAILS}
+    assert data[PACKAGE_ORDER_DETAILS] == {
+        UPS_NUMBER: STORE_DETAILS,
+        "12345": STORE_DETAILS,
+    }
     assert search.await_count == 2
 
 

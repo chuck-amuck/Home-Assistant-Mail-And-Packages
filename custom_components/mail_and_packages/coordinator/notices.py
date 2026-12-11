@@ -79,7 +79,20 @@ EBAY_DUE = re.compile(
 EBAY_CARRIER = re.compile(r"\bcarrier:? (USPS|UPS|FedEx)\b", re.IGNORECASE)
 EBAY_LINKS = (re.compile(r"\btrack\b", re.IGNORECASE),)
 EBAY_LINK = re.compile(r"https://(?:[\w-]+\.)*ebay\.com/", re.IGNORECASE)
-MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+MONTHS = [
+    "jan",
+    "feb",
+    "mar",
+    "apr",
+    "may",
+    "jun",
+    "jul",
+    "aug",
+    "sep",
+    "oct",
+    "nov",
+    "dec",
+]
 
 
 def _date(year: int, month: int, day: int) -> dt.date | None:

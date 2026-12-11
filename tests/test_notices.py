@@ -43,7 +43,13 @@ def _email(sender, subject, html="x", days_ago=0):
     return msg
 
 
-def _ups(subject="Package Scheduled for Delivery Tomorrow", days=1, sender="ACME INC", number=UPS, ago=0):
+def _ups(
+    subject="Package Scheduled for Delivery Tomorrow",
+    days=1,
+    sender="ACME INC",
+    number=UPS,
+    ago=0,
+):
     return _email(
         "UPS <mcinfo@ups.com>",
         f"UPS Update: {subject}",
@@ -54,7 +60,9 @@ def _ups(subject="Package Scheduled for Delivery Tomorrow", days=1, sender="ACME
     )
 
 
-def _fedex(subject="Your shipment is on the way", days=3, sender="Chow", number=FEDEX, ago=0):
+def _fedex(
+    subject="Your shipment is on the way", days=3, sender="Chow", number=FEDEX, ago=0
+):
     return _email(
         "FedEx <TrackingUpdates@fedex.com>",
         f"{subject} {number}",
@@ -193,7 +201,10 @@ def test_parse_ebay_email():
     )
     update = _ebay("DELIVERY UPDATE: Game", extra=f"Tracking Number: {UPS}")
     assert parse_ebay_email(update)["number"] == UPS
-    assert parse_ebay_email(_ebay(f"Order {EBAY_ID} has been canceled"))["kind"] == "canceled"
+    assert (
+        parse_ebay_email(_ebay(f"Order {EBAY_ID} has been canceled"))["kind"]
+        == "canceled"
+    )
     done = parse_ebay_email(_ebay("PACKAGE DELIVERED: Samsung", order="none"))
     assert done["kind"] == "delivered"
     assert "order" not in done
@@ -220,7 +231,9 @@ def test_ebay_is_not_a_store():
 
 def test_ebay_dates():
     """Dates have no year, and may not exist."""
-    msg = _ebay("Order update: Samsung", extra="Estimated delivery: Sat, Jan 02 - Sat, Jan 09")
+    msg = _ebay(
+        "Order update: Samsung", extra="Estimated delivery: Sat, Jan 02 - Sat, Jan 09"
+    )
     del msg["Date"]
     msg["Date"] = "Mon, 28 Dec 2026 12:00:00 -0600"
     found = parse_ebay_email(msg)
@@ -230,7 +243,16 @@ def test_ebay_dates():
         assert "due" not in parse_ebay_email(msg)
 
 
-async def _run(notices=(), ebay=(), stores=(), delivered=(), about=(), data=None, state=None, error=None):
+async def _run(
+    notices=(),
+    ebay=(),
+    stores=(),
+    delivered=(),
+    about=(),
+    data=None,
+    state=None,
+    error=None,
+):
     """Run a scan; ``about`` are more emails that mention a tracking number."""
     groups = [list(g) for g in (notices, ebay, stores, delivered, about)]
     emails = {b"%d" % i: m for i, m in enumerate(m for g in groups for m in g)}
@@ -252,7 +274,9 @@ async def _run(notices=(), ebay=(), stores=(), delivered=(), about=(), data=None
         return uids[ends[1] : ends[2]]
 
     cache = MagicMock()
-    cache.fetch = AsyncMock(side_effect=lambda uid, _p: ("OK", [emails[uid].as_bytes()]))
+    cache.fetch = AsyncMock(
+        side_effect=lambda uid, _p: ("OK", [emails[uid].as_bytes()])
+    )
     data = {} if data is None else data
     state = state or StoreOrdersState()
     with (
@@ -295,7 +319,19 @@ async def test_notice_listed():
         ({"about": [_fedex("Your shipment was delivered")]}, 0),
         ({"notices": [_fedex(days=-2, ago=5)]}, 1),
         ({"notices": [_fedex(days=-3, ago=5)]}, 0),
-        ({"notices": [_email("F <a@fedex.com>", f"Your shipment is on the way {FEDEX}", "x", 8)]}, 0),
+        (
+            {
+                "notices": [
+                    _email(
+                        "F <a@fedex.com>",
+                        f"Your shipment is on the way {FEDEX}",
+                        "x",
+                        8,
+                    )
+                ]
+            },
+            0,
+        ),
     ],
 )
 async def test_notice_ends(kwargs, left):
@@ -396,14 +432,23 @@ async def test_ebay_out_for_delivery():
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("tracking", "delivering", "merged"),
-    [(["94001"], 1, True), (["94001", "94002"], 2, False), (["94001"], 0, False), ([], 1, False)],
+    [
+        (["94001"], 1, True),
+        (["94001", "94002"], 2, False),
+        (["94001"], 0, False),
+        ([], 1, False),
+    ],
 )
 async def test_ebay_by_carrier(tracking, delivering, merged):
     """The carrier's only package is the order's, if it's on the truck too."""
     msg = _ebay("OUT FOR DELIVERY: Samsung", _day(0), carrier="USPS")
     data, _ = await _run(
         ebay=[msg],
-        data={"usps_tracking": tracking, "usps_delivering": delivering, "ebay_delivering": 1},
+        data={
+            "usps_tracking": tracking,
+            "usps_delivering": delivering,
+            "ebay_delivering": 1,
+        },
     )
     details = {"94001": {"sender": "eBay", "order": EBAY_ID, "item": "Samsung"}}
     assert data[PACKAGE_ORDER_DETAILS] == (details if merged else {})

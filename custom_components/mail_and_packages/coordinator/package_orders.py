@@ -7,6 +7,7 @@ So any email that mentions a tracked package's number can tell whose order it is
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import email
 import logging
@@ -106,9 +107,11 @@ CARRIER_NUMBER = re.compile(
     re.IGNORECASE,
 )
 # UPS services that USPS delivers at the end ("UPS Ground Saver® 1Z...").
-USPS_DELIVERS = re.compile(r"\bUPS\s+(Ground\s+Saver|SurePost|Mail\s+Innovations)\b", re.IGNORECASE)
+USPS_DELIVERS = re.compile(
+    r"\bUPS\s+(Ground\s+Saver|SurePost|Mail\s+Innovations)\b", re.IGNORECASE
+)
 CARRIER_NAMES = {"ups": "UPS", "fedex": "FedEx", "usps": "USPS", "dhl": "DHL"}
-# A tracking number without the carrier's name ("Tracking Number: 9241..."), whose format names it.
+# A tracking number without the carrier's name ("Tracking Number: 9200..."), whose format names it.
 TRACKING_LABEL = re.compile(
     r"\btracking\s+(?:number|no\.?|#)\s*:?\s*#?\s*((?=[A-Z]*\d)[A-Z0-9]{10,34})\b",
     re.IGNORECASE,
@@ -201,10 +204,8 @@ def email_from(msg: email.message.Message, text: str | None = None) -> tuple[str
         if "@" in address:
             return name.strip(), address.strip()
     name, address = parseaddr(str(msg.get("From", "")))
-    try:
+    with contextlib.suppress(LookupError, UnicodeError, ValueError):
         name = str(make_header(decode_header(name)))
-    except (LookupError, UnicodeError, ValueError):
-        pass
     return name.strip(), address
 
 

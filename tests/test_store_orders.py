@@ -45,8 +45,10 @@ TODAY = dt_util.now().date().isoformat()
         (
             "Vinyl <a@vinyl.example>",
             "A shipment from order #12345 is on the way",
-            f"UPS tracking number: {UPS}"
-            '<a href="https://vinyl.example/o/1">View your order</a>',
+            (
+                f"UPS tracking number: {UPS}"
+                '<a href="https://vinyl.example/o/1">View your order</a>'
+            ),
             {
                 "sender": "Vinyl",
                 "order": "12345",
@@ -94,8 +96,10 @@ TODAY = dt_util.now().date().isoformat()
         (
             "Link <a@link.example>",
             "Your order is on its way",
-            '<a href="https://[bad">x</a><a href="https://x.example/?trknbr=99999999999">'
-            'x</a><a href="https://www.fedex.com/fedextrack/?trknbr=123456789012">Go</a>',
+            (
+                '<a href="https://[bad">x</a><a href="https://x.example/?trknbr=99999999999">'
+                'x</a><a href="https://www.fedex.com/fedextrack/?trknbr=123456789012">Go</a>'
+            ),
             {
                 "sender": "Link",
                 "tracking_url": "https://www.fedex.com/fedextrack/?trknbr=123456789012",
@@ -109,12 +113,22 @@ TODAY = dt_util.now().date().isoformat()
             '<a href="https://chow.example/t">Track Your Order</a>',
             {"sender": "Chow", "tracking_url": "https://chow.example/t"},
         ),
-        ("a@bare.example", "Order 7001 shipped", "x", {"sender": "bare.example", "order": "7001"}),
+        (
+            "a@bare.example",
+            "Order 7001 shipped",
+            "x",
+            {"sender": "bare.example", "order": "7001"},
+        ),
         # Nothing to show, or not a store's shipping email
         ("Shop <a@shop.example>", "Your order has shipped", "x", None),
         ("Shop <a@shop.example>", "Order now: gifts on the way", "Sale", None),
         ("Shop <a@shop.example>", "20% off your order, shipped free", TRACK, None),
-        ("Shop <a@shop.example>", "Your return for order 7001 is on its way", TRACK, None),
+        (
+            "Shop <a@shop.example>",
+            "Your return for order 7001 is on its way",
+            TRACK,
+            None,
+        ),
         ("Shop <a@shop.example>", "Your order 7001 is confirmed", TRACK, None),
         ("UPS <a@ups.com>", "Order 7001 shipped", TRACK, None),
         ("Amazon <a@amazon.com>", "Order 7001 shipped", TRACK, None),
@@ -282,7 +296,8 @@ async def test_delivered_by_name(msg, left):
 async def test_delivered_by_store():
     """A store's own delivered email closes the order it names."""
     orders = [
-        _email("Shoe <a@s.example>", f"Order {n} shipped", days_ago=2) for n in (111, 222)
+        _email("Shoe <a@s.example>", f"Order {n} shipped", days_ago=2)
+        for n in (111, 222)
     ]
     done = _email("Shoe <a@s.example>", "Order 222 has been delivered")
     data, _, _ = await _run(orders, [done])
@@ -313,7 +328,9 @@ async def test_failure(error):
     assert _names(data) == ["Chow", "Vinyl"]
 
 
-@pytest.mark.parametrize(("key", "shown"), [("zpackages_transit", True), ("ups_packages", False)])
+@pytest.mark.parametrize(
+    ("key", "shown"), [("zpackages_transit", True), ("ups_packages", False)]
+)
 def test_sensor_attribute(key, shown):
     """Only the total of packages on their way carries the list."""
     description = MagicMock(key=key)

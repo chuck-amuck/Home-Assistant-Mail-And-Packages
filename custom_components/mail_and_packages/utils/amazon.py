@@ -261,9 +261,9 @@ def extract_amazon_order_details(
     name = None
     if body and (items := AMAZON_ITEM_LINE_REGEX.findall(body)):
         name = "; ".join(item.strip() for item in items)
-    elif subject and (found := AMAZON_SHIPPED_SUBJECT_REGEX.search(subject)):
-        name = found.group(1).strip()
-    elif subject and (found := AMAZON_ITEMIZED_SUBJECT_REGEX.search(subject)):
+    elif (subject and (found := AMAZON_SHIPPED_SUBJECT_REGEX.search(subject))) or (
+        subject and (found := AMAZON_ITEMIZED_SUBJECT_REGEX.search(subject))
+    ):
         name = found.group(1).strip()
 
     image = None
