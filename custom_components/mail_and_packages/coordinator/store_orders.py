@@ -13,7 +13,6 @@ import email
 import logging
 import re
 from dataclasses import dataclass, field
-from email.utils import parseaddr
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -44,7 +43,9 @@ from .package_orders import (
     LOOKUP_ERRORS,
     PackageEmails,
     carrier_domain,
+    carrier_of_number,
     email_date,
+    email_from,
     email_messages,
     is_delivered_subject,
     link_url,
@@ -128,13 +129,11 @@ def _tracking_number(text: str, links: list[tuple[str, str]]) -> str | None:
 
 def _carrier_url(number: str, text: str) -> str | None:
     """Return the carrier's tracking page, when the carrier is certain."""
-    if number.startswith("1Z"):
-        return f"https://www.ups.com/track?tracknum={number}"
-    if re.fullmatch(r"9[2-5]\d{20}", number):
-        return f"https://tools.usps.com/go/TrackConfirmAction?tLabels={number}"
-    if re.fullmatch(r"\d{12}|\d{15}", number) and "fedex" in text.lower():
-        return f"https://www.fedex.com/fedextrack/?trknbr={number}"
-    return None
+    return {
+        "UPS": f"https://www.ups.com/track?tracknum={number}",
+        "USPS": f"https://tools.usps.com/go/TrackConfirmAction?tLabels={number}",
+        "FedEx": f"https://www.fedex.com/fedextrack/?trknbr={number}",
+    }.get(carrier_of_number(number, text))
 
 
 def parse_store_email(msg: email.message.Message) -> dict[str, str] | None:
@@ -142,12 +141,12 @@ def parse_store_email(msg: email.message.Message) -> dict[str, str] | None:
     subject = " ".join(get_decoded_subject(msg).split())
     if not SHIPPED_SUBJECT.search(subject) or OTHER_SUBJECT.search(subject):
         return None
-    address = parseaddr(str(msg.get("From", "")))[1].lower()
+    text, links = parse_html(get_html_body(msg))
+    address = email_from(msg, text)[1].lower()
     host = address.rpartition("@")[2]
     if carrier_domain(address) or SKIPPED_SENDERS.search(host):
         return None
 
-    text, links = parse_html(get_html_body(msg))
     number = _tracking_number(text, links)
     order = parse_package_email(msg)
     track = (number and _carrier_url(number, f"{text} {links}")) or link_url(

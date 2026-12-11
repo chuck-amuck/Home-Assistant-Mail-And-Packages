@@ -75,6 +75,19 @@ SUBJECT_ORDER = re.compile(
     re.IGNORECASE,
 )
 
+# The same in the body, when the subject has none ("Order Number: ECOM-1000-1").
+BODY_ORDER = re.compile(
+    r"\border\s+(?:number|no\.?|#|id)\s*:?\s*#?\s*((?=[\w-]*\d)[A-Z0-9][\w-]{2,40})",
+    re.IGNORECASE,
+)
+
+# A forwarded email's header names who first sent it.
+FORWARDED = re.compile(
+    r"(?:-{2,}\s*Forwarded message\s*-{2,}|Begin forwarded message\s*:|-{2,}\s*Original Message\s*-{2,})"
+    r"\s*From\s*:\s*(.{1,160}?)\s+(?:Date|Sent|Subject|To)\s*:",
+    re.IGNORECASE,
+)
+
 # Link texts that lead to the order, best first.
 ORDER_LINKS = (
     re.compile(r"\b(?:view|see|manage|check)\b.*\border\b", re.IGNORECASE),
@@ -95,6 +108,11 @@ CARRIER_NUMBER = re.compile(
 # UPS services that USPS delivers at the end ("UPS Ground Saver® 1Z...").
 USPS_DELIVERS = re.compile(r"\bUPS\s+(Ground\s+Saver|SurePost|Mail\s+Innovations)\b", re.IGNORECASE)
 CARRIER_NAMES = {"ups": "UPS", "fedex": "FedEx", "usps": "USPS", "dhl": "DHL"}
+# A tracking number without the carrier's name ("Tracking Number: 9241..."), whose format names it.
+TRACKING_LABEL = re.compile(
+    r"\btracking\s+(?:number|no\.?|#)\s*:?\s*#?\s*((?=[A-Z]*\d)[A-Z0-9]{10,34})\b",
+    re.IGNORECASE,
+)
 ITEMS = re.compile(r"\bItems in this shipment\b(.{0,600})", re.IGNORECASE)
 ITEM = re.compile(r"\s*(\S.{0,79}?)\s+×\s*\d+\b")
 
@@ -160,6 +178,36 @@ def parse_html(html: str) -> tuple[str, list[tuple[str, str]]]:
     return _squash(" ".join(parser.text)), parser.links
 
 
+def carrier_of_number(number: str, text: str = "") -> str | None:
+    """Return the carrier a tracking number's format names, when it is certain.
+
+    FedEx's 12 and 15 digit numbers only count when the text names FedEx.
+    """
+    if number.startswith("1Z"):
+        return "UPS"
+    if re.fullmatch(r"9[2-5]\d{20}", number):
+        return "USPS"
+    if re.fullmatch(r"\d{12}|\d{15}", number) and "fedex" in text.lower():
+        return "FedEx"
+    return None
+
+
+def email_from(msg: email.message.Message, text: str | None = None) -> tuple[str, str]:
+    """Return the name and address an email is from: for one forwarded by hand, its first sender's."""
+    if text is None:
+        text = parse_html(get_html_body(msg))[0]
+    if found := FORWARDED.search(text):
+        name, address = parseaddr(found.group(1))
+        if "@" in address:
+            return name.strip(), address.strip()
+    name, address = parseaddr(str(msg.get("From", "")))
+    try:
+        name = str(make_header(decode_header(name)))
+    except (LookupError, UnicodeError, ValueError):
+        pass
+    return name.strip(), address
+
+
 def carrier_domain(address: str) -> str | None:
     """Return the carrier domain an address belongs to, if any."""
     host = address.rpartition("@")[2].lower()
@@ -215,37 +263,48 @@ def _aliexpress_details(links: list[tuple[str, str]]) -> dict[str, str]:
     return {}
 
 
+def _carrier_details(domain: str, text: str) -> dict[str, str]:
+    """Return what a carrier's email says: the sender, and whether USPS brings the package."""
+    details = {}
+    if (pattern := CARRIER_SENDERS[domain]) and (found := pattern.search(text)):
+        details["sender"] = _title(found.group(1).strip(" .,:"))
+    if domain == "ups.com" and (service := USPS_DELIVERS.search(text)):
+        details["service"] = "UPS " + " ".join(service.group(1).split()).title()
+        details["delivered_by"] = "USPS"
+    return details
+
+
 def parse_package_email(msg: email.message.Message) -> dict[str, str]:
     """Return what one email says about the sender and order of a package.
 
     A carrier's email can give "sender"; a store's "sender", "order",
     "order_url" and "tracking_url". An email that is neither gives nothing.
     """
-    address = parseaddr(str(msg.get("From", "")))[1]
     text, links = parse_html(get_html_body(msg))
+    name, address = email_from(msg, text)
 
     if domain := carrier_domain(address):
-        pattern = CARRIER_SENDERS[domain]
-        details = {}
-        if pattern and (found := pattern.search(text)):
-            details["sender"] = _title(found.group(1).strip(" .,:"))
-        if domain == "ups.com" and (service := USPS_DELIVERS.search(text)):
-            details["service"] = "UPS " + " ".join(service.group(1).split()).title()
-            details["delivered_by"] = "USPS"
-        return details
+        return _carrier_details(domain, text)
 
     if details := _aliexpress_details(links):
         return details
     if found := SUBJECT_ORDER.search(get_decoded_subject(msg)):
         details["order"] = found.group(1) or found.group(2)
+    elif found := BODY_ORDER.search(text):
+        details["order"] = found.group(1)
     if url := link_url(links, ORDER_LINKS):
         details["order_url"] = url
     if found := CARRIER_NUMBER.search(text):
         details["carrier"] = CARRIER_NAMES[found.group(1).lower()]
         details["number"] = found.group(2).upper()
+    elif (found := TRACKING_LABEL.search(text)) and (
+        carrier := carrier_of_number(found.group(1).upper(), text)
+    ):
+        details["carrier"] = carrier
+        details["number"] = found.group(1).upper()
     if item := _items(text):
         details["item"] = item
-    if details and (store := sender_name(msg)):
+    if details and (store := name or address.rpartition("@")[2]):
         details["sender"] = store
     return details
 
@@ -277,12 +336,8 @@ def _items(text: str) -> str | None:
 
 def sender_name(msg: email.message.Message) -> str:
     """Return the name an email is from, or else the domain of its address."""
-    name, address = parseaddr(str(msg.get("From", "")))
-    try:
-        name = str(make_header(decode_header(name)))
-    except (LookupError, UnicodeError, ValueError):
-        pass
-    return name.strip() or address.rpartition("@")[2]
+    name, address = email_from(msg)
+    return name or address.rpartition("@")[2]
 
 
 def email_date(msg: email.message.Message) -> dt.date:
