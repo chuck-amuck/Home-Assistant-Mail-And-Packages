@@ -11,13 +11,15 @@ import datetime as dt
 import email
 import logging
 import re
+from collections.abc import Iterable
 from email.header import decode_header, make_header
-from email.utils import parseaddr
+from email.utils import parseaddr, parsedate_to_datetime
 from html.parser import HTMLParser
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from aioimaplib import IMAP4_SSL, AioImapException
+from homeassistant.util import dt as dt_util
 
 from custom_components.mail_and_packages.const import (
     PACKAGE_ORDER_DETAILS,
@@ -40,6 +42,16 @@ MAX_PACKAGES = 25
 MAX_EMAILS = 10
 MAX_URL_LENGTH = 2000
 
+# What a lookup may raise; it is an extra and must not stop the scan.
+LOOKUP_ERRORS = (
+    AioImapException,
+    AttributeError,
+    LookupError,
+    OSError,
+    TypeError,
+    ValueError,
+)
+
 TRACKING_NUMBER = re.compile(r"[A-Za-z0-9-]{5,40}")
 
 # How each carrier's emails name the sender. Carriers without a pattern (USPS
@@ -58,7 +70,7 @@ CARRIER_SENDERS: dict[str, re.Pattern | None] = {
 
 # An order number has a digit, so "order is on the way" doesn't match.
 SUBJECT_ORDER = re.compile(
-    r"\border\s*(?:number|no\.?)?\s*:?\s*#?\s*((?=[\w#-]*\d)[A-Z0-9][\w#-]{2,40})"
+    r"\b(?:order|receipt)\s*(?:number|no\.?)?\s*:?\s*#?\s*((?=[\w#-]*\d)[A-Z0-9][\w#-]{2,40})"
     r"|\(#((?=[\w-]*\d)[\w-]{3,40})\)",
     re.IGNORECASE,
 )
@@ -73,6 +85,19 @@ ORDER_LINKS = (
 # AliExpress links to its tracking page with the order and package in the query.
 ALIEXPRESS_HOST = "www.aliexpress.com"
 ALIEXPRESS_TRACKING_PATH = "/p/tracking/index.html"
+
+DELIVERED_SUBJECT = re.compile(
+    r"(?<!not )(?<!not been )(?<!be )\bdelivered\b", re.IGNORECASE
+)
+
+
+class PackageEmails(NamedTuple):
+    """What the emails that mention a package say about it."""
+
+    uids: list[bytes]
+    details: dict[str, str]
+    delivered: bool = False
+    out_for_delivery: dt.date | None = None
 
 
 class _EmailHTMLParser(HTMLParser):
@@ -116,14 +141,14 @@ def _squash(text: str) -> str:
     return " ".join(text.split())
 
 
-def _parse_html(html: str) -> tuple[str, list[tuple[str, str]]]:
+def parse_html(html: str) -> tuple[str, list[tuple[str, str]]]:
     """Return the visible text and the (text, href) links of an HTML email."""
     parser = _EmailHTMLParser()
     parser.feed(html)
     return _squash(" ".join(parser.text)), parser.links
 
 
-def _carrier_domain(address: str) -> str | None:
+def carrier_domain(address: str) -> str | None:
     """Return the carrier domain an address belongs to, if any."""
     host = address.rpartition("@")[2].lower()
     return next(
@@ -136,9 +161,11 @@ def _carrier_domain(address: str) -> str | None:
     )
 
 
-def _order_url(links: list[tuple[str, str]]) -> str | None:
-    """Return the link that best leads to the order."""
-    for pattern in ORDER_LINKS:
+def link_url(
+    links: list[tuple[str, str]], patterns: tuple[re.Pattern, ...]
+) -> str | None:
+    """Return the first link whose text matches; the first pattern is the best."""
+    for pattern in patterns:
         for text, href in links:
             if not pattern.search(text) or len(href) > MAX_URL_LENGTH:
                 continue
@@ -182,10 +209,10 @@ def parse_package_email(msg: email.message.Message) -> dict[str, str]:
     A carrier's email can give "sender"; a store's "sender", "order",
     "order_url" and "tracking_url". An email that is neither gives nothing.
     """
-    name, address = parseaddr(str(msg.get("From", "")))
-    text, links = _parse_html(get_html_body(msg))
+    address = parseaddr(str(msg.get("From", "")))[1]
+    text, links = parse_html(get_html_body(msg))
 
-    if domain := _carrier_domain(address):
+    if domain := carrier_domain(address):
         pattern = CARRIER_SENDERS[domain]
         if pattern is None or not (found := pattern.search(text)):
             return {}
@@ -196,27 +223,60 @@ def parse_package_email(msg: email.message.Message) -> dict[str, str]:
         return details
     if found := SUBJECT_ORDER.search(get_decoded_subject(msg)):
         details["order"] = found.group(1) or found.group(2)
-    if url := _order_url(links):
+    if url := link_url(links, ORDER_LINKS):
         details["order_url"] = url
-    if details and (store := _decode_name(name) or address.rpartition("@")[2]):
+    if details and (store := sender_name(msg)):
         details["sender"] = store
     return details
 
 
-def _decode_name(name: str) -> str:
-    """Return a From display name as plain text."""
+def sender_name(msg: email.message.Message) -> str:
+    """Return the name an email is from, or else the domain of its address."""
+    name, address = parseaddr(str(msg.get("From", "")))
     try:
-        return str(make_header(decode_header(name))).strip()
+        name = str(make_header(decode_header(name)))
     except (LookupError, UnicodeError, ValueError):
-        return name.strip()
+        pass
+    return name.strip() or address.rpartition("@")[2]
+
+
+def email_date(msg: email.message.Message) -> dt.date:
+    """Return the local date of an email, or today's when it has none."""
+    try:
+        return dt_util.as_local(parsedate_to_datetime(str(msg["Date"]))).date()
+    except (TypeError, ValueError):
+        return dt_util.now().date()
 
 
 def _is_carrier_email(msg: email.message.Message) -> bool:
     """Return True if a carrier sent the email."""
-    return _carrier_domain(parseaddr(str(msg.get("From", "")))[1]) is not None
+    return carrier_domain(parseaddr(str(msg.get("From", "")))[1]) is not None
 
 
-async def _read_emails(uids: list[bytes], cache: EmailCache) -> dict[str, str]:
+def is_delivered_subject(subject: str) -> bool:
+    """Return True if an email's subject says the package was delivered."""
+    return bool(DELIVERED_SUBJECT.search(subject))
+
+
+def since_date(days: int) -> str:
+    """Return the IMAP date that many days ago."""
+    return (dt_util.now() - dt.timedelta(days=days)).strftime("%d-%b-%Y")
+
+
+async def email_messages(uid: bytes, cache: EmailCache) -> list[email.message.Message]:
+    """Fetch an email; a list, empty when it can't be read."""
+    result, lines = await cache.fetch(uid, "(RFC822)")
+    if result != "OK":
+        return []
+    messages = [
+        email.message_from_bytes(part)
+        for part in lines
+        if isinstance(part, (bytes, bytearray))
+    ]
+    return [msg for msg in messages if "From" in msg]
+
+
+async def _read_emails(uids: list[bytes], cache: EmailCache) -> PackageEmails:
     """Combine what several emails say about a package.
 
     The store's email that says most wins, the newest of equals; a carrier's
@@ -224,65 +284,78 @@ async def _read_emails(uids: list[bytes], cache: EmailCache) -> dict[str, str]:
     """
     from_store: dict[str, str] = {}
     from_carrier: dict[str, str] = {}
+    delivered = False
+    out_for_delivery = None
     for uid in reversed(uids[-MAX_EMAILS:]):
-        result, lines = await cache.fetch(uid, "(RFC822)")
-        if result != "OK":
-            continue
-        for part in lines:
-            if not isinstance(part, (bytes, bytearray)):
-                continue
-            msg = email.message_from_bytes(part)
-            if "From" not in msg:
-                continue
+        for msg in await email_messages(uid, cache):
+            subject = get_decoded_subject(msg)
+            delivered = delivered or is_delivered_subject(subject)
+            if out_for_delivery is None and "out for delivery" in subject.lower():
+                out_for_delivery = email_date(msg)
             found = parse_package_email(msg)
             if _is_carrier_email(msg):
                 from_carrier = from_carrier or found
             elif len(found) > len(from_store):
                 from_store = found
-    return {**from_carrier, **from_store}
+    return PackageEmails(
+        uids, {**from_carrier, **from_store}, delivered, out_for_delivery
+    )
 
 
 async def update_package_orders(
     account: IMAP4_SSL,
     cache: EmailCache,
     data: dict[str, Any],
-    known: dict[str, tuple[list[bytes], dict[str, str]]],
+    known: dict[str, PackageEmails],
+    more_numbers: Iterable[str] = (),
 ) -> None:
-    """Look up the sender and order of every tracked package.
+    """Look up the emails of every tracked package, and of ``more_numbers``.
 
-    ``known`` keeps the emails seen and the answer for each package between
-    scans, so an email is only read when it is new. The lookup is an extra:
-    when it fails, the scan goes on with the previous answers.
+    ``known`` keeps the answers between scans, so an email is only read when it
+    is new. When a lookup fails, the previous answers stay.
     """
-    wanted = [
+    tracked = [
         number
         for shipper in SHIPPERS
         if shipper != "amazon"
         for number in data.get(f"{shipper}_tracking") or []
-        if isinstance(number, str) and TRACKING_NUMBER.fullmatch(number)
     ]
-    wanted = list(dict.fromkeys(wanted))[:MAX_PACKAGES]
+    wanted = [
+        number
+        for number in dict.fromkeys([*tracked, *more_numbers])
+        if isinstance(number, str) and TRACKING_NUMBER.fullmatch(number)
+    ][:MAX_PACKAGES]
     for number in set(known) - set(wanted):
         del known[number]
 
-    since = (dt.datetime.now() - dt.timedelta(days=SEARCH_DAYS)).strftime("%d-%b-%Y")
+    since = since_date(SEARCH_DAYS)
     try:
         for number in wanted:
             uids = await _execute_single_search(
                 account, f'TEXT "{clean_search_string(number)}" SINCE {since}'
             )
-            if number not in known or known[number][0] != uids:
-                known[number] = (uids, await _read_emails(uids, cache))
-    except (
-        AioImapException,
-        AttributeError,
-        LookupError,
-        OSError,
-        TypeError,
-        ValueError,
-    ) as err:
+            if number not in known or known[number].uids != uids:
+                known[number] = await _read_emails(uids, cache)
+    except LOOKUP_ERRORS as err:
         _LOGGER.debug("Could not look up package orders: %s", err)
 
     data[PACKAGE_ORDER_DETAILS] = {
-        number: details for number, (_, details) in known.items() if details
+        number: package.details
+        for number, package in known.items()
+        if package.details and number in tracked
     }
+    _count_aliexpress(data, known)
+
+
+def _count_aliexpress(data: dict[str, Any], known: dict[str, PackageEmails]) -> None:
+    """Count only AliExpress packages that are out for delivery today.
+
+    Its status emails start weeks earlier, and each one counts a package as
+    "delivering" for the day.
+    """
+    if data.get("aliexpress_delivering"):
+        today = dt_util.now().date()
+        data["aliexpress_delivering"] = sum(
+            number in known and known[number].out_for_delivery == today
+            for number in data.get("aliexpress_tracking") or []
+        )

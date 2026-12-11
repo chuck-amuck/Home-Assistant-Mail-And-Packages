@@ -72,6 +72,7 @@ from .const import (
     PACKAGE_ORDER_DETAILS,
     SENSOR_TYPES,
     SIGNAL_MAILBOX_UPDATED,
+    STORE_ORDERS,
     SUMMARY_DEVICE_NAME,
     VERSION,
 )
@@ -118,6 +119,9 @@ async def async_setup_entry(
 
 class PackagesSensor(CoordinatorEntity, RestoreSensor):
     """Representation of a sensor."""
+
+    # Links can be long, and only their latest values matter.
+    _unrecorded_attributes = frozenset({ATTR_ORDER_DETAILS, STORE_ORDERS})
 
     def __init__(
         self,
@@ -230,6 +234,9 @@ class PackagesSensor(CoordinatorEntity, RestoreSensor):
                     details := {n: orders[n] for n in tracking if n in orders}
                 ):
                     attr[ATTR_ORDER_DETAILS] = details
+
+        if self.type == "zpackages_transit" and (orders := data.get(STORE_ORDERS)):
+            attr[STORE_ORDERS] = orders
 
         if self.type == "usps_pickup":
             attr.update(data.get("usps_pickup_details") or {})
