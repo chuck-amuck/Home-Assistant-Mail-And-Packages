@@ -544,6 +544,27 @@ async def test_ebay_and_notice():
 
 
 @pytest.mark.asyncio
+async def test_ebay_and_delivered_store_package():
+    """A delivered package a store's order had isn't eBay's."""
+    store = _email(
+        "Chow <a@c.example>",
+        "Your order 777 has shipped",
+        f"{FEDEX} <a href='https://c.example/o'>View your order</a>",
+        1,
+    )
+    done = _fedex("Your shipment was delivered")
+    data, _ = await _run(
+        [_fedex(sender="Pat Doe")],
+        ebay=[_with_carrier()],
+        stores=[store],
+        about=[done],
+    )
+    eBay = [row for row in data[STORE_ORDERS] if row["sender"] == "eBay"]
+    assert [(row["order"], row.get("number")) for row in eBay] == [(EBAY_ID, None)]
+    assert FEDEX not in data[PACKAGE_ORDER_DETAILS]
+
+
+@pytest.mark.asyncio
 async def test_ebay_and_notice_out():
     """EBay's out-for-delivery email counts once, on the joined package."""
     out = _ebay("OUT FOR DELIVERY: Laptop", _day(0), carrier="FedEx")

@@ -63,6 +63,8 @@ NO_NUMBER_DAYS = 14
 NOTICE_DAYS = 14
 MAX_EMAILS = 40
 MAX_ORDERS = 20
+# How many days apart eBay's email and the carrier's can say a package shipped.
+SHIPPED_DAYS = 1
 
 STORE_SEARCH = (
     'SUBJECT "order" OR SUBJECT "shipped" '
@@ -335,10 +337,6 @@ def add_notices(
     orders.sort(key=lambda order: order["shipped"])
 
 
-# How many days apart eBay's email and the carrier's can say a package shipped.
-SHIPPED_DAYS = 1
-
-
 def _fits(order: dict[str, Any], carrier: str, notice: dict[str, Any]) -> bool:
     """Return True if a carrier's announced package could be an eBay order's."""
     if (
@@ -422,24 +420,34 @@ def add_ebay(
     """
     details = data.setdefault(PACKAGE_ORDER_DETAILS, {})
     out = 0
+
     # Announced packages that aren't listed, because a carrier's sensor has them
-    # or they're delivered.
+    # or they're delivered. What their emails say about them is in their details
+    # (a sensor's) or in packages (any).
+    def is_store_order(number: str) -> bool:
+        emails = packages[number].details if number in packages else {}
+        return any(
+            key in info
+            for info in (emails, details.get(number, {}))
+            for key in ("order", "order_url")
+        )
+
     taken = [
         {**notice, "taken": True}
         for number, notice in notices.items()
         if (number in known or (number in packages and packages[number].delivered))
-        and not {"order", "order_url"} & details.get(number, {}).keys()
+        and not is_store_order(number)
     ]
-    announced = {
-        id(order): _announced(order, order.get("carrier"), orders + taken, ebay)
-        for order in ebay
-    }
-    for order in ebay:
+    candidates = orders + taken
+    announced = [
+        _announced(order, order.get("carrier"), candidates, ebay) for order in ebay
+    ]
+    for order, notice in zip(ebay, announced, strict=True):
         number = order.get("number")
         carrier = order.pop("carrier", None)
         if number in known or (number in packages and packages[number].delivered):
             continue
-        if notice := announced[id(order)]:
+        if notice:
             out += _join(order, notice, details)
             continue
         if order.get("out") and carrier and data.get(f"{carrier}_delivering"):
