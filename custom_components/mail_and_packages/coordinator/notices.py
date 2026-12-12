@@ -69,6 +69,10 @@ EBAY_SUBJECT = re.compile(
     r"\s*:\s*(.+)",
     re.IGNORECASE,
 )
+# Sent when the seller hands the package over: it names the carrier, not the item.
+EBAY_WITH_CARRIER = re.compile(
+    r"\bpackage is now with (?:its|the) carrier\b", re.IGNORECASE
+)
 EBAY_CANCELED = re.compile(r"\border\b.*\bcancell?ed\b", re.IGNORECASE)
 EBAY_ORDER = re.compile(r"\b(\d{2}-\d{5}-\d{5})\b")
 EBAY_DUE = re.compile(
@@ -201,6 +205,8 @@ def parse_ebay_email(msg: email.message.Message) -> dict[str, str] | None:
         # "update", "delivery" (out for) or "delivered"
         event["kind"] = found.group(1).lower().split()[-1]
         event["item"] = found.group(2).rstrip(" .…")
+    elif EBAY_WITH_CARRIER.search(subject):
+        event["kind"] = "update"
     elif EBAY_CANCELED.search(subject):
         event["kind"] = "canceled"
     else:
@@ -241,7 +247,7 @@ def ebay_orders(events: list[dict[str, str]], today: dt.date) -> list[dict[str, 
                     (
                         key
                         for key, order in orders.items()
-                        if _same_item(order["item"], event["item"])
+                        if _same_item(order.get("item", ""), event["item"])
                     ),
                     None,
                 )

@@ -335,24 +335,112 @@ def add_notices(
     orders.sort(key=lambda order: order["shipped"])
 
 
+# How many days apart eBay's email and the carrier's can say a package shipped.
+SHIPPED_DAYS = 1
+
+
+def _fits(order: dict[str, Any], carrier: str, notice: dict[str, Any]) -> bool:
+    """Return True if a carrier's announced package could be an eBay order's."""
+    if (
+        "number" not in notice
+        or "order" in notice
+        or "order_url" in notice
+        or notice.get("carrier", "").lower() != carrier
+    ):
+        return False
+    days = dt.date.fromisoformat(notice["shipped"]) - dt.date.fromisoformat(
+        order["shipped"]
+    )
+    return abs(days.days) <= SHIPPED_DAYS
+
+
+def _announced(
+    order: dict[str, Any],
+    carrier: str | None,
+    orders: list[dict[str, Any]],
+    ebay: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Return the one announced package that is this eBay order's, or None.
+
+    eBay names the carrier but not the number. A package that carrier announced,
+    from no store's order and shipped about when eBay says, is the order's when
+    neither has another that fits.
+    """
+    if not carrier or "number" in order:
+        return None
+    found = [notice for notice in orders if _fits(order, carrier, notice)]
+    if len(found) != 1:
+        return None
+    rivals = [
+        other
+        for other in ebay
+        if "number" not in other
+        and other.get("carrier")
+        and _fits(other, other["carrier"], found[0])
+    ]
+    return found[0] if rivals == [order] else None
+
+
+def _join(
+    order: dict[str, Any], notice: dict[str, Any], details: dict[str, Any]
+) -> bool:
+    """Make an eBay order and its carrier's package one; True if it's out today.
+
+    The package keeps the carrier's number, link and date, and takes eBay's name,
+    item and order. One that isn't listed gets them in its details.
+    """
+    ebay = {key: order[key] for key in ("sender", "order", "item") if key in order}
+    if "tracking_url" in order:
+        ebay["order_url"] = order["tracking_url"]
+    if notice.get("taken"):
+        details[notice["number"]] = {**details.get(notice["number"], {}), **ebay}
+        return False
+    notice.update(ebay)
+    if "due" not in notice:
+        notice.update({key: order[key] for key in ("due", "due_end") if key in order})
+    if not order.get("out"):
+        return False
+    notice.update(out=True, due=order["due"])
+    notice.pop("due_end", None)
+    return True
+
+
 def add_ebay(
     orders: list[dict[str, Any]],
     ebay: list[dict[str, Any]],
+    notices: dict[str, dict[str, str]],
     packages: dict[str, PackageEmails],
     known: set[str],
     data: dict[str, Any],
 ) -> None:
     """Add the eBay orders that no carrier's package stands for.
 
-    eBay doesn't give a tracking number, only the carrier's name on the day of
-    delivery. If that carrier has just one package of an unknown order, it's it.
+    eBay doesn't give a tracking number, only the carrier's name. A package that
+    carrier announced can be the order's (see _announced), listed or not: once the
+    carrier has it, or has delivered it, its details get eBay's. On the day of delivery,
+    if that carrier has just one package of an unknown order, it's it.
     """
     details = data.setdefault(PACKAGE_ORDER_DETAILS, {})
     out = 0
+    # Announced packages that aren't listed, because a carrier's sensor has them
+    # or they're delivered.
+    taken = [
+        {**notice, "taken": True}
+        for number, notice in notices.items()
+        if (number in known or (number in packages and packages[number].delivered))
+        and not {"order", "order_url"} & details.get(number, {}).keys()
+    ]
+    announced = {
+        id(order): _announced(order, order.get("carrier"), orders + taken, ebay)
+        for order in ebay
+    }
     for order in ebay:
         number = order.get("number")
         carrier = order.pop("carrier", None)
         if number in known or (number in packages and packages[number].delivered):
+            continue
+        if notice := announced[id(order)]:
+            out += _join(order, notice, details)
             continue
         if order.get("out") and carrier and data.get(f"{carrier}_delivering"):
             unknown = [
@@ -415,7 +503,7 @@ async def update_orders(
             DELIVERED_SEARCH, NO_NUMBER_DAYS, state.delivered, parse_delivered_email
         )
         match_by_name(orders, delivered, data)
-    add_ebay(orders, ebay, state.packages, known, data)
+    add_ebay(orders, ebay, notices, state.packages, known, data)
 
     data[STORE_ORDERS] = orders[-MAX_ORDERS:]
     _LOGGER.debug(

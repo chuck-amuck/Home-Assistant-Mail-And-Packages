@@ -466,3 +466,118 @@ async def test_ebay_with_number():
     done = _email("UPS <mcinfo@ups.com>", "Your UPS Package was delivered", UPS)
     data, _ = await _run(ebay=[msg], about=[done])
     assert data[STORE_ORDERS] == []
+
+
+def _with_carrier(carrier="FedEx", days=3, ago=0, order=EBAY_ID):
+    """EBay's email when the seller hands the package over."""
+    return _ebay(
+        "Your package is now with its carrier!",
+        _day(days),
+        carrier=carrier,
+        ago=ago,
+        order=order,
+    )
+
+
+def test_parse_ebay_with_carrier():
+    """EBay's carrier email gives the order, the carrier and the date, no item."""
+    found = parse_ebay_email(_with_carrier())
+    assert (found["kind"], found["order"], found["carrier"], found["due"]) == (
+        "update",
+        EBAY_ID,
+        "fedex",
+        _day(3).isoformat(),
+    )
+    assert "item" not in found
+
+
+@pytest.mark.asyncio
+async def test_ebay_and_notice():
+    """The carrier's package from a person, shipped when eBay says, is the order's."""
+    update = _ebay("Order update: Laptop Pro 13", _day(4), _day(5), ago=1)
+    data, _ = await _run(
+        [_fedex(sender="Pat Doe", days=3)], ebay=[update, _with_carrier()]
+    )
+    assert _rows(data, "sender", "item", "order", "number", "due", "due_end") == [
+        ("eBay", "Laptop Pro 13", EBAY_ID, FEDEX, _day(3).isoformat(), None)
+    ]
+    row = data[STORE_ORDERS][0]
+    assert row["tracking_url"].endswith(FEDEX)
+    assert row["order_url"] == "https://www.ebay.com/t?x=1"
+    # Once the carrier has delivered it or its sensor has it, eBay's order isn't
+    # listed again: the package's details say what it is.
+    done = _fedex("Your shipment was delivered")
+    for kwargs in ({"about": [done]}, {"data": {"fedex_tracking": [FEDEX]}}):
+        data, _ = await _run(
+            [_fedex(sender="Pat Doe")], ebay=[update, _with_carrier()], **kwargs
+        )
+        assert data[STORE_ORDERS] == []
+        assert {
+            key: data[PACKAGE_ORDER_DETAILS][FEDEX].get(key)
+            for key in ("sender", "order", "item", "order_url")
+        } == {
+            "sender": "eBay",
+            "order": EBAY_ID,
+            "item": "Laptop Pro 13",
+            "order_url": "https://www.ebay.com/t?x=1",
+        }
+
+
+@pytest.mark.asyncio
+async def test_ebay_and_notice_out():
+    """EBay's out-for-delivery email counts once, on the joined package."""
+    out = _ebay("OUT FOR DELIVERY: Laptop", _day(0), carrier="FedEx")
+    data, _ = await _run(
+        [_fedex(sender="Pat Doe")],
+        ebay=[_with_carrier(ago=1), out],
+        data={"ebay_delivering": 2, "ebay_packages": 2},
+    )
+    assert _rows(data, "order", "out", "due") == [(EBAY_ID, True, _day(0).isoformat())]
+    assert (data["ebay_delivering"], data["ebay_packages"]) == (1, 1)
+
+
+OTHER_ID = "17-99999-99999"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("notices", "ebay"),
+    [
+        # Another carrier
+        ([_fedex(sender="Pat Doe")], [_with_carrier("UPS")]),
+        # eBay doesn't say which carrier
+        ([_fedex(sender="Pat Doe")], [_ebay("Order update: Laptop", _day(3))]),
+        # Shipped days apart
+        ([_fedex(sender="Pat Doe")], [_with_carrier(ago=2)]),
+        ([_fedex(sender="Pat Doe", ago=2)], [_with_carrier()]),
+        # Two packages could be it
+        (
+            [_fedex(sender="Pat Doe"), _fedex(sender="Lee Roe", number="999999999999")],
+            [_with_carrier()],
+        ),
+        # Two orders could be it
+        ([_fedex(sender="Pat Doe")], [_with_carrier(), _with_carrier(order=OTHER_ID)]),
+    ],
+)
+async def test_ebay_and_notice_not_joined(notices, ebay):
+    """Without one clear pair, both are listed."""
+    data, _ = await _run(notices, ebay=ebay)
+    eBay = [row for row in data[STORE_ORDERS] if row["sender"] == "eBay"]
+    assert len(data[STORE_ORDERS]) == len(notices) + len(eBay)
+    assert all("number" not in row for row in eBay)
+
+
+@pytest.mark.asyncio
+async def test_ebay_and_store_notice():
+    """A package a store's order already has isn't eBay's."""
+    store = _email(
+        "Chow <a@c.example>",
+        "Your order 777 is on the way",
+        "<a href='https://c.example/t'>Track package</a>",
+        1,
+    )
+    data, _ = await _run([_fedex()], ebay=[_with_carrier()], stores=[store])
+    assert sorted(_rows(data, "sender", "order")) == [
+        ("Chow", "777"),
+        ("eBay", EBAY_ID),
+    ]

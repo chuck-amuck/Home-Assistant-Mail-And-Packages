@@ -7,7 +7,9 @@ based on its 0.6.11 release. The `slag` branch adds:
   sender, order number, order and tracking links, the carrier's number and the first item, from the emails that
   mention it.
 - **Store orders** (`store_orders` on `sensor.mail_packages_in_transit`): orders that stores' "has shipped" emails
-  announce, and UPS's, FedEx's and eBay's notices from before the day of delivery.
+  announce, and UPS's, FedEx's and eBay's notices from before the day of delivery. eBay gives no tracking number, so
+  an eBay order is joined to a package its carrier announced when eBay names that carrier, the package comes from no
+  store's order, the two shipped within a day of each other, and neither has another that fits.
 - **Who brings it**: UPS Ground Saver, SurePost and Mail Innovations packages get `delivered_by: USPS`.
 - Order numbers read from the body, tracking numbers whose format names the carrier, and the original sender of
   an email forwarded by hand.
