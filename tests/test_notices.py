@@ -13,6 +13,7 @@ from custom_components.mail_and_packages.const import (
     STORE_ORDERS,
 )
 from custom_components.mail_and_packages.coordinator.notices import (
+    EBAY_SEARCH,
     parse_carrier_notice,
     parse_ebay_email,
 )
@@ -477,6 +478,25 @@ def _with_carrier(carrier="FedEx", days=3, ago=0, order=EBAY_ID):
         ago=ago,
         order=order,
     )
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "Order update: Samsung",
+        "DELIVERY UPDATE: Game",
+        "OUT FOR DELIVERY: Samsung",
+        "ORDER DELIVERED: Samsung",
+        "PACKAGE DELIVERED: Samsung",
+        "Your package is now with its carrier!",
+        f"Order {EBAY_ID} has been canceled",
+    ],
+)
+def test_ebay_search_finds(subject):
+    """The search asks for every eBay email the parser reads."""
+    assert parse_ebay_email(_ebay(subject)) is not None
+    subjects = EBAY_SEARCH.split('SUBJECT "')[1:]
+    assert any(s.split('"')[0] in subject.lower() for s in subjects)
 
 
 def test_parse_ebay_with_carrier():

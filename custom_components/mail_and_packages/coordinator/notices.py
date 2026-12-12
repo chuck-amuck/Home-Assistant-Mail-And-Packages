@@ -37,7 +37,8 @@ CARRIER_SEARCH = (
 )
 EBAY_SEARCH = (
     'FROM "ebay@ebay.com" OR SUBJECT "order update" OR SUBJECT "delivery update" '
-    'OR SUBJECT "out for delivery" OR SUBJECT "delivered" SUBJECT "canceled" SINCE {}'
+    'OR SUBJECT "out for delivery" OR SUBJECT "with its carrier" '
+    'OR SUBJECT "delivered" SUBJECT "canceled" SINCE {}'
 )
 
 CARRIERS = {
