@@ -61,6 +61,9 @@ class EmailCache:
         # Persistent metadata mapping: eid_str -> {"fetched_at": iso_str, "shipper": name, "data": tuple}
         self._persistent_store: dict[str, dict[str, Any]] = {}
         self._uidvalidity: dict[str, str] = {}
+        # Whether the persistent tier changed since it was loaded or saved: a scan that
+        # found nothing new leaves the file alone instead of rewriting it
+        self._dirty = False
 
     def set_account(self, account: IMAP4_SSL) -> None:
         """Set active IMAP account for the current scan cycle."""
@@ -79,14 +82,15 @@ class EmailCache:
             if isinstance(data, dict):
                 self._persistent_store = data.get("entries", {})
                 self._uidvalidity = data.get("uidvalidity", {})
+            self._dirty = False
         except OSError as err:
             _LOGGER.warning("Failed to load email cache: %s", err)
             self._persistent_store = {}
             self._uidvalidity = {}
 
     async def async_save(self) -> None:
-        """Save persistent cache to storage."""
-        if not self._store:
+        """Save persistent cache to storage, if it changed since it was loaded or saved."""
+        if not self._store or not self._dirty:
             return
         try:
             await self._store.async_save(
@@ -95,6 +99,7 @@ class EmailCache:
                     "uidvalidity": self._uidvalidity,
                 }
             )
+            self._dirty = False
         except OSError as err:
             _LOGGER.warning("Failed to save email cache: %s", err)
 
@@ -115,7 +120,9 @@ class EmailCache:
             )
             self.clear_all()
 
-        self._uidvalidity[folder] = current_uidvalidity
+        if stored_uidvalidity != current_uidvalidity:
+            self._uidvalidity[folder] = current_uidvalidity
+            self._dirty = True
 
     async def async_purge_expired(self, custom_days: int = 3) -> None:
         """Purge expired cache entries based on carrier expiration rules."""
@@ -144,6 +151,8 @@ class EmailCache:
 
         for key in expired_keys:
             self._persistent_store.pop(key, None)
+        if expired_keys:
+            self._dirty = True
 
         if expired_keys and self._store:
             await self.async_save()
@@ -278,6 +287,7 @@ class EmailCache:
             "shipper": shipper,
             "data": [status, serializable_list],
         }
+        self._dirty = True
 
     def _assemble_batch_lines(
         self,
@@ -357,4 +367,6 @@ class EmailCache:
     def clear_all(self) -> None:
         """Clear all cached emails from both transient and persistent tiers."""
         self.clear()
+        if self._persistent_store:
+            self._dirty = True
         self._persistent_store.clear()

@@ -87,8 +87,60 @@ async def test_email_cache_load_and_save_errors(caplog):
     assert cache._persistent_store == {}
     assert "Failed to load email cache" in caplog.text
 
+    cache.store("1", "HEADER", ("OK", [b"x"]))
     await cache.async_save()
     assert "Failed to save email cache" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_email_cache_saves_only_when_changed():
+    """A scan that changes nothing leaves the stored file alone; each kind of change saves once."""
+    mock_store = AsyncMock()
+    mock_store.async_load.return_value = {
+        "entries": {},
+        "uidvalidity": {"INBOX": "7"},
+    }
+    cache = EmailCache()
+    cache._store = mock_store
+
+    # Load, same UIDVALIDITY, nothing expired, nothing fetched: no write
+    await cache.async_load()
+    await cache.async_check_uidvalidity("INBOX", "7")
+    await cache.async_purge_expired()
+    await cache.async_save()
+    assert mock_store.async_save.await_count == 0
+
+    # A newly fetched email is written once, and a second save with nothing new is skipped
+    cache.store("1", "HEADER", ("OK", [b"x"]))
+    await cache.async_save()
+    await cache.async_save()
+    assert mock_store.async_save.await_count == 1
+
+    # A new folder's UIDVALIDITY is written
+    await cache.async_check_uidvalidity("Archive", "3")
+    await cache.async_save()
+    assert mock_store.async_save.await_count == 2
+
+    # An expired entry is dropped and written (the purge saves by itself)
+    cache._persistent_store["1:HEADER"]["fetched_at"] = "2000-01-01T00:00:00+00:00"
+    await cache.async_purge_expired()
+    assert mock_store.async_save.await_count == 3
+    assert cache._persistent_store == {}
+
+    # Clearing an empty cache changes nothing; clearing a full one is written
+    cache.clear_all()
+    await cache.async_save()
+    assert mock_store.async_save.await_count == 3
+    cache.store("2", "HEADER", ("OK", [b"y"]))
+    cache.clear_all()
+    await cache.async_save()
+    assert mock_store.async_save.await_count == 4
+
+    # Loading again starts clean
+    cache.store("3", "HEADER", ("OK", [b"z"]))
+    await cache.async_load()
+    await cache.async_save()
+    assert mock_store.async_save.await_count == 4
 
 
 @pytest.mark.asyncio
